@@ -1,6 +1,6 @@
 // FinImperium CI pipeline (part of the ZeroDown project).
 // Runs on the Jenkins build agent (label "docker"):
-//   Prepare -> Lint -> Build image -> Push to ECR (main branch only)
+//   Prepare -> Lint -> Build image -> Security scan (Trivy) -> Push to ECR (main branch only)
 // Every image is tagged with the git commit SHA. ECR tags are immutable, so a SHA always
 // means exactly one build.
 pipeline {
@@ -59,6 +59,42 @@ pipeline {
           '''
         }
         sh 'docker image ls "$IMAGE" --format "Built {{.Repository}}:{{.Tag}} ({{.Size}})"'
+      }
+    }
+
+    stage('Security scan') {
+      environment {
+        // Trivy 0.76.2, pinned by digest. In March 2026 Trivy's release accounts were compromised and
+        // malicious images were published under real version tags and "latest", so the scanner is
+        // never run by a tag that can move.
+        TRIVY_IMAGE = 'aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb'
+      }
+      steps {
+        // The image is handed to the scanner as a file, so the scanner never gets access to the
+        // Docker daemon (the compromised versions stole secrets from hosts that mounted docker.sock).
+        // Exceptions, each with a reason, go in .trivyignore in the repo root.
+        sh '''
+          mkdir -p "$HOME/.cache/trivy" reports
+          docker save "$IMAGE" -o image.tar
+          trivy() {
+            docker run --rm --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
+              -e TRIVY_CACHE_DIR=/cache -v "$HOME/.cache/trivy:/cache" \
+              -v "$WORKSPACE:/work" -w /work "$TRIVY_IMAGE" "$@"
+          }
+          # Report: HIGH and CRITICAL vulnerabilities that already have a fixed version.
+          trivy image --input image.tar --scanners vuln --ignore-unfixed --severity HIGH,CRITICAL \
+            --format table --output reports/trivy-report.txt
+          cat reports/trivy-report.txt
+          # Gate: any CRITICAL vulnerability with a fix available fails the build.
+          trivy image --input image.tar --scanners vuln --ignore-unfixed --severity CRITICAL \
+            --skip-db-update --exit-code 1 --quiet
+        '''
+      }
+      post {
+        always {
+          archiveArtifacts artifacts: 'reports/trivy-report.txt', allowEmptyArchive: true
+          sh 'rm -f image.tar'
+        }
       }
     }
 

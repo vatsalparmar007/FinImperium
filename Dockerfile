@@ -31,7 +31,11 @@ RUN npx prisma generate && npm run build
 
 # ---------- runner ----------
 FROM ${NODE_IMAGE} AS runner
-RUN apk add --no-cache openssl
+# The app is started with "node server.js", so npm, npx and corepack are not needed at runtime.
+# Removing them shrinks the image and drops the CVEs that come with npm's own dependencies.
+RUN apk add --no-cache openssl \
+ && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+           /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 WORKDIR /app
 ARG GIT_SHA=dev
 ARG BUILD_TIME=unknown
