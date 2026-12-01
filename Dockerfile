@@ -53,10 +53,20 @@ RUN addgroup -S -g 1001 nodejs && adduser -S -u 1001 -G nodejs nextjs
 COPY --from=builder --chown=nextjs:nodejs /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+# Next.js writes its runtime cache to .next/cache. Point it at /tmp, the only writable place on
+# AWS Lambda (and on a read-only container filesystem); CMD creates the folder at start.
+RUN ln -s /tmp/next-cache .next/cache
+
+# AWS Lambda Web Adapter (pinned by digest): lets the same image run on AWS Lambda. Lambda starts
+# it as an extension and forwards requests to the app on port 3000. Elsewhere (EC2) it is never
+# started and does nothing.
+COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0@sha256:17cfd08eff1dfea3f6a9a1e9c65fdac80aa4919b6085e746615530f43f57d2f1 /lambda-adapter /opt/extensions/lambda-adapter
+ENV AWS_LWA_PORT=3000 \
+    AWS_LWA_READINESS_CHECK_PATH=/api/health
 USER nextjs
 
 EXPOSE 3000
 # Docker marks the container unhealthy if /api/health stops answering.
 HEALTHCHECK --interval=15s --timeout=3s --start-period=30s --retries=3 \
   CMD wget -qO- http://127.0.0.1:3000/api/health >/dev/null || exit 1
-CMD ["node", "server.js"]
+CMD ["sh", "-c", "mkdir -p /tmp/next-cache && exec node server.js"]
